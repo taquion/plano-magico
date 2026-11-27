@@ -274,7 +274,18 @@ export function parseLocalSpanishCommand(
     };
   }
 
-  // 5. Render & Photo-to-Drawing
+  // 5. Video -> Plan & Video -> Render voice commands
+  if (/video a plano|video.*plano|escanea.*video|video a render|video.*render|estudio de video|\bvideo\b/.test(norm)) {
+    const isRender = /render/.test(norm);
+    return {
+      reply: isRender
+        ? "Abriendo el Estudio de Video AI en modo Video → Render para transformar tu recorrido en tiempo real."
+        : "Abriendo el Estudio de Video AI en modo Video → Plano para convertir un video en plano arquitectónico editable y 3D.",
+      actions: [{ type: "set_workspace_tab", tab: "video" }],
+    };
+  }
+
+  // 6. Render & Photo-to-Drawing
   if (/render|renderiza|fotorrealista/.test(norm)) {
     let style: RenderStyle = "moderno_calido";
     if (/mexican|chukum|parota/.test(norm)) style = "mexicano_contemporaneo";

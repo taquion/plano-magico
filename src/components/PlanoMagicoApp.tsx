@@ -36,6 +36,7 @@ import { Canvas2DHandle, FloorPlanCanvas2D } from "@/components/FloorPlanCanvas2
 import { GameEngine3D, GameEngine3DHandle } from "@/components/GameEngine3D";
 import { PhotoCameraStudio } from "@/components/PhotoCameraStudio";
 import { VisualAIStudio } from "@/components/VisualAIStudio";
+import { VideoAIStudio } from "@/components/VideoAIStudio";
 import { AICommandSidebar } from "@/components/AICommandSidebar";
 import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { ExportModal, ProjectsModal, SettingsModal } from "@/components/StudioModals";
@@ -47,6 +48,7 @@ import {
   Compass,
   DoorOpen,
   Download,
+  Film,
   FolderOpen,
   Hand,
   Layers,
@@ -347,6 +349,8 @@ export function PlanoMagicoApp() {
                 ? "🎮 Motor 3D"
                 : a.tab === "studio"
                 ? "✨ Estudio AI"
+                : a.tab === "video"
+                ? "🎥 Video AI"
                 : a.tab === "photos"
                 ? "📷 Fotos"
                 : "📐 Plano 2D"
@@ -568,6 +572,14 @@ export function PlanoMagicoApp() {
             >
               <Wand2 size={15} />
               <span>Estudio AI</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-tab ${activeTab === "video" ? "active" : ""}`}
+              onClick={() => setActiveTab("video")}
+            >
+              <Film size={15} />
+              <span>Video AI</span>
             </button>
           </div>
         </nav>
@@ -815,6 +827,55 @@ export function PlanoMagicoApp() {
               onSaveGeneration={(gen: StudioGeneration) =>
                 updateProject((prev) => ({ ...prev, generations: [gen, ...prev.generations.slice(0, 14)] }), false)
               }
+              onOpenVoiceAI={openVoiceAI}
+              onToast={showToast}
+            />
+          )}
+
+          {activeTab === "video" && (
+            <VideoAIStudio
+              project={project}
+              aiSettings={settings}
+              onApplyReconstructedPlan={(rec, replaceCurrent) => {
+                updateProject((prev) => {
+                  if (replaceCurrent) {
+                    return {
+                      ...prev,
+                      name: "Plano Reconstruido desde Video",
+                      rooms: rec.rooms,
+                      walls: [],
+                      openings: rec.openings,
+                      furniture: rec.furniture,
+                      measurements: [],
+                      photos: [...rec.photos, ...prev.photos],
+                    };
+                  }
+                  const offsetY =
+                    prev.rooms.length > 0
+                      ? Math.max(...prev.rooms.map((r) => r.y + r.height)) + 0.5
+                      : 0;
+                  return {
+                    ...prev,
+                    rooms: [
+                      ...prev.rooms,
+                      ...rec.rooms.map((r) => ({ ...r, y: Number((r.y + offsetY).toFixed(2)) })),
+                    ],
+                    openings: [
+                      ...prev.openings,
+                      ...rec.openings.map((o) => ({ ...o, y: Number((o.y + offsetY).toFixed(2)) })),
+                    ],
+                    furniture: [
+                      ...prev.furniture,
+                      ...rec.furniture.map((f) => ({ ...f, y: Number((f.y + offsetY).toFixed(2)) })),
+                    ],
+                    photos: [...rec.photos, ...prev.photos],
+                  };
+                });
+                setActiveTab("plan2d");
+                showToast(
+                  `Plano desde video cargado (${rec.rooms.length} espacios editables en CAD 2D y Motor 3D).`
+                );
+              }}
               onOpenVoiceAI={openVoiceAI}
               onToast={showToast}
             />

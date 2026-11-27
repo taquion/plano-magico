@@ -1,6 +1,6 @@
 export type Unit = "m" | "cm" | "ft";
 
-export type WorkspaceTab = "plan2d" | "view3d" | "photos" | "studio";
+export type WorkspaceTab = "plan2d" | "view3d" | "photos" | "studio" | "video";
 
 export type CanvasVisualStyle = "presentation" | "blueprint";
 

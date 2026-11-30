@@ -5,29 +5,43 @@ import {
   AISettings,
   FloorPlanProject,
   LightingPreset,
+  Room,
 } from "@/types/plan";
 import { FLOOR_MATERIALS, RENDER_STYLES } from "@/lib/templates";
 import { formatArea, formatLength, makeId } from "@/lib/units";
 import {
   drawStylizedVideoFrame,
-  ExtractedKeyframe,
   extractVideoKeyframes,
   generateDemoWalkthroughVideo,
-  reconstructPlanLocallyFromVideo,
-  VideoPlanReconstruction,
   VideoRenderPreset,
 } from "@/lib/videoStudio";
+import {
+  analyzeImageMaterials,
+  applyMaterialAnalysisToRoom,
+  buildMapAndMaterialsFromMedia,
+  CEILING_FINISHES,
+  computeMaterialQuantities,
+  MediaSourceItem,
+  TRIM_MATERIALS,
+  UnifiedMapResult,
+  WALL_FINISHES,
+} from "@/lib/materialAnalyzer";
+import { assetUrl } from "@/lib/assets";
 import {
   CheckCircle2,
   Download,
   Film,
+  Image as ImageIcon,
   Layers,
   Loader2,
   Mic,
+  Palette,
   Pause,
   Play,
+  Plus,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   Video,
   Wand2,
@@ -36,8 +50,8 @@ import {
 interface VideoAIStudioProps {
   project: FloorPlanProject;
   aiSettings: AISettings;
-  initialSubMode?: "video-to-plan" | "video-to-render";
-  onApplyReconstructedPlan: (rec: VideoPlanReconstruction, replaceCurrent: boolean) => void;
+  initialSubMode?: "media-to-map" | "video-to-render";
+  onApplyUnifiedMap: (result: UnifiedMapResult, mode: "replace" | "append" | "materials_only") => void;
   onOpenVoiceAI: () => void;
   onToast: (msg: string) => void;
 }
@@ -77,15 +91,18 @@ const VIDEO_RENDER_LABELS: Record<VideoRenderPreset, { label: string; desc: stri
   },
 };
 
+const ROOM_NAME_SUGGESTIONS = ["Sala", "Recámara", "Cocina", "Comedor", "Baño", "Estudio", "Terraza"];
+
 export function VideoAIStudio({
   project,
   aiSettings,
-  initialSubMode = "video-to-plan",
-  onApplyReconstructedPlan,
+  initialSubMode = "media-to-map",
+  onApplyUnifiedMap,
   onOpenVoiceAI,
   onToast,
 }: VideoAIStudioProps) {
-  const [subMode, setSubMode] = useState<"video-to-plan" | "video-to-render">(initialSubMode);
+  const [subMode, setSubMode] = useState<"media-to-map" | "video-to-render">(initialSubMode);
+  const [mediaItems, setMediaItems] = useState<MediaSourceItem[]>([]);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoName, setVideoName] = useState<string>("");
   const [busy, setBusy] = useState(false);
@@ -99,11 +116,9 @@ export function VideoAIStudio({
   const liveRecorderRef = useRef<MediaRecorder | null>(null);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Video -> Plan state
-  const [keyframes, setKeyframes] = useState<ExtractedKeyframe[]>([]);
+  // Map + Materials state
   const [refMeters, setRefMeters] = useState<string>("4.20");
-  const [spaceHint, setSpaceHint] = useState<"auto" | "single_room" | "apartment">("auto");
-  const [reconstruction, setReconstruction] = useState<VideoPlanReconstruction | null>(null);
+  const [mapResult, setMapResult] = useState<UnifiedMapResult | null>(null);
 
   // Video -> Render state
   const [renderPreset, setRenderPreset] = useState<VideoRenderPreset>("moderno_calido");
@@ -113,11 +128,11 @@ export function VideoAIStudio({
   const [isExportingVideo, setIsExportingVideo] = useState(false);
   const [renderedDownloadUrl, setRenderedDownloadUrl] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const sourceVideoRef = useRef<HTMLVideoElement | null>(null);
   const renderCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Cleanup camera stream on unmount
   useEffect(() => {
     return () => {
       if (liveStreamRef.current) {
@@ -127,7 +142,7 @@ export function VideoAIStudio({
     };
   }, []);
 
-  // Real-time Video -> Render animation loop
+  // Real-time Video -> Render canvas loop
   useEffect(() => {
     if (subMode !== "video-to-render" || !videoUrl) return;
     let rafId = 0;
@@ -143,17 +158,82 @@ export function VideoAIStudio({
     return () => cancelAnimationFrame(rafId);
   }, [lighting, renderPreset, splitPct, subMode, videoUrl]);
 
+  // Add multiple photos and immediately run per-surface material analysis on each!
+  const addPhotoSources = async (entries: Array<{ title: string; roomLabel: string; dataUrl: string }>) => {
+    setBusy(true);
+    setMapResult(null);
+    try {
+      const created: MediaSourceItem[] = [];
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const analysis = await analyzeImageMaterials(entry.dataUrl, entry.title);
+        created.push({
+          id: makeId("med"),
+          kind: "photo",
+          title: entry.title,
+          roomLabel: entry.roomLabel,
+          dataUrl: entry.dataUrl,
+          analysis,
+        });
+        setProgress(Math.round(((i + 1) / entries.length) * 100));
+      }
+      setMediaItems((prev) => [...prev, ...created]);
+      onToast(`${created.length} fotografía(s) analizadas con detección de acabados.`);
+    } finally {
+      setBusy(false);
+      setProgress(0);
+    }
+  };
+
+  const handleUploadPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    const entries: Array<{ title: string; roomLabel: string; dataUrl: string }> = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const dataUrl = await new Promise<string>((resolve) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result || ""));
+        fr.readAsDataURL(f);
+      });
+      const fallbackRoom = ROOM_NAME_SUGGESTIONS[(mediaItems.length + i) % ROOM_NAME_SUGGESTIONS.length];
+      entries.push({
+        title: f.name.replace(/\.[^.]+$/, ""),
+        roomLabel: fallbackRoom,
+        dataUrl,
+      });
+    }
+    e.target.value = "";
+    await addPhotoSources(entries);
+  };
+
   const loadVideoSource = async (url: string, label: string) => {
     setVideoUrl(url);
     setVideoName(label);
-    setReconstruction(null);
+    setMapResult(null);
     setRenderedDownloadUrl(null);
     setBusy(true);
     setProgress(10);
     try {
-      const { frames } = await extractVideoKeyframes(url, 6, (p) => setProgress(p));
-      setKeyframes(frames);
-      onToast(`Video "${label}" cargado (${frames.length} fotogramas clave listos).`);
+      const { frames } = await extractVideoKeyframes(url, 4, (p) => setProgress(Math.round(p * 0.5)));
+      const videoRoomNames = ["Sala", "Cocina", "Recámara", "Baño"];
+      const created: MediaSourceItem[] = [];
+      for (let i = 0; i < frames.length; i++) {
+        const kf = frames[i];
+        const analysis = await analyzeImageMaterials(kf.dataUrl, `${label} (${kf.timeSec}s)`);
+        created.push({
+          id: kf.id,
+          kind: "video_frame",
+          title: `Video ${kf.timeSec}s`,
+          roomLabel: videoRoomNames[i % videoRoomNames.length],
+          dataUrl: kf.dataUrl,
+          timeSec: kf.timeSec,
+          analysis,
+        });
+        setProgress(50 + Math.round(((i + 1) / frames.length) * 50));
+      }
+      setMediaItems((prev) => [...prev, ...created]);
+      onToast(`Video "${label}": ${created.length} fotogramas analizados con sus materiales.`);
     } catch {
       onToast("No se pudieron extraer los fotogramas del video.");
     } finally {
@@ -170,14 +250,21 @@ export function VideoAIStudio({
     e.target.value = "";
   };
 
+  const handleLoadSampleMix = async () => {
+    await addPhotoSources([
+      { title: "Foto Sala Contemporánea", roomLabel: "Sala", dataUrl: assetUrl("/samples/living-room.jpg") },
+      { title: "Foto Recámara Principal", roomLabel: "Recámara", dataUrl: assetUrl("/samples/bedroom.jpg") },
+    ]);
+  };
+
   const handleLoadDemoVideo = async () => {
     setBusy(true);
-    setProgress(25);
+    setProgress(20);
     try {
       const demoUrl = await generateDemoWalkthroughVideo();
-      await loadVideoSource(demoUrl, "Recorrido Demo (Sala · Cocina · Recámara)");
+      await loadVideoSource(demoUrl, "Recorrido Demo");
     } catch {
-      onToast("Tu navegador no permite generar el video demo; sube un video .mp4/.mov.");
+      onToast("No se pudo generar el video demo en este navegador; sube un video o fotos.");
       setBusy(false);
     }
   };
@@ -210,13 +297,13 @@ export function VideoAIStudio({
         liveStreamRef.current = null;
         setIsRecordingLive(false);
         if (recordTimerRef.current) clearInterval(recordTimerRef.current);
-        loadVideoSource(url, `Grabación en vivo (${new Date().toLocaleTimeString("es-MX")})`);
+        loadVideoSource(url, `Grabación en vivo`);
       };
       liveRecorderRef.current = rec;
       rec.start();
       recordTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
     } catch {
-      onToast("No se pudo abrir la cámara para video. Usa 'Subir Video' desde tu teléfono o computadora.");
+      onToast("No se pudo abrir la cámara. Usa 'Subir Fotos' o 'Subir Video'.");
     }
   };
 
@@ -226,48 +313,97 @@ export function VideoAIStudio({
     }
   };
 
-  // Run Video -> Plan Reconstruction (Gemini Vision if key present, else free CV analyzer)
-  const runVideoToPlan = async () => {
-    if (keyframes.length === 0) {
-      onToast("Primero sube un video, graba un recorrido o carga el Video Demo.");
+  // Build Unified Map + Real Materials from all collected Photos & Video Frames!
+  const runUnifiedMapAndMaterials = async () => {
+    if (mediaItems.length === 0) {
+      onToast("Agrega al menos una foto o un video primero (o usa el botón de Ejemplos).");
       return;
     }
     setBusy(true);
     try {
       const refNum = parseFloat(refMeters.replace(",", "."));
-      const validRef = Number.isFinite(refNum) && refNum > 1 ? refNum : undefined;
+      const validRef = Number.isFinite(refNum) && refNum > 1 ? refNum : 4.2;
 
-      // 1. Try cloud Gemini Vision if configured
+      // 1. Try cloud Gemini Multimodal Vision if API key is configured
       if (aiSettings.provider !== "local") {
         try {
-          const res = await fetch("/api/ai/video-to-plan", {
+          // Ensure all items have base64 dataUrl for cloud API
+          const prepared = await Promise.all(
+            mediaItems.slice(0, 8).map(async (it) => {
+              if (it.dataUrl.startsWith("data:image/")) return { roomLabel: it.roomLabel, dataUrl: it.dataUrl };
+              const resp = await fetch(it.dataUrl);
+              const blob = await resp.blob();
+              const dUrl = await new Promise<string>((resolve) => {
+                const fr = new FileReader();
+                fr.onload = () => resolve(String(fr.result || ""));
+                fr.readAsDataURL(blob);
+              });
+              return { roomLabel: it.roomLabel, dataUrl: dUrl };
+            })
+          );
+
+          const res = await fetch("/api/ai/map-and-materials", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              frames: keyframes.map((k) => k.dataUrl),
-              referenceLengthMeters: validRef,
+              items: prepared,
+              referenceMeters: validRef,
               provider: aiSettings.provider,
               geminiApiKey: aiSettings.geminiApiKey,
             }),
           });
+
           if (res.ok) {
             const data = await res.json();
             if (data.mode === "gemini" && Array.isArray(data.rooms) && data.rooms.length > 0) {
-              const cloudRec: VideoPlanReconstruction = {
-                engine: "gemini",
-                summary: data.summary,
-                rooms: data.rooms.map((r: Record<string, unknown>, idx: number) => ({
-                  id: makeId("groom"),
-                  name: String(r.name || `Espacio ${idx + 1}`),
-                  x: Number(r.x || 0),
-                  y: Number(r.y || 0),
-                  width: Math.max(1.2, Number(r.width || 4)),
-                  height: Math.max(1.2, Number(r.height || 3.5)),
-                  wallThickness: 0.16,
-                  ceilingHeight: 2.65,
-                  floorMaterial: (r.floorMaterial as FloorPlanProject["rooms"][number]["floorMaterial"]) || "wood",
+              const rooms: Room[] = data.rooms.map((r: Record<string, unknown>, idx: number) => {
+                const floorMat = (r.floorMaterial as Room["floorMaterial"]) || "wood";
+                const wallFin = (r.wallFinish as NonNullable<Room["wallFinish"]>) || "yeso_liso";
+                const ceilFin = (r.ceilingFinish as NonNullable<Room["ceilingFinish"]>) || "yeso_blanco";
+                const trimMat = (r.trimMaterial as NonNullable<Room["trimMaterial"]>) || "madera_natural";
+                const analysis = {
+                  floorMaterial: floorMat,
+                  floorTint: String(r.floorTint || FLOOR_MATERIALS[floorMat].fill),
+                  floorFinishLabel: String(r.floorFinishLabel || FLOOR_MATERIALS[floorMat].label),
                   wallColor: String(r.wallColor || "#F7F4EE"),
-                })),
+                  wallFinish: wallFin,
+                  wallFinishLabel: WALL_FINISHES[wallFin].label,
+                  ceilingColor: String(r.ceilingColor || "#FBF9F5"),
+                  ceilingFinish: ceilFin,
+                  ceilingFinishLabel: CEILING_FINISHES[ceilFin].label,
+                  trimColor: String(r.trimColor || TRIM_MATERIALS[trimMat].defaultHex),
+                  trimMaterial: trimMat,
+                  trimLabel: TRIM_MATERIALS[trimMat].label,
+                  accentColor: String(r.accentColor || "#C26A47"),
+                  palette: [
+                    String(r.wallColor || "#F7F4EE"),
+                    String(r.floorTint || FLOOR_MATERIALS[floorMat].fill),
+                    String(r.accentColor || "#C26A47"),
+                    String(r.trimColor || TRIM_MATERIALS[trimMat].defaultHex),
+                  ],
+                  confidence: 0.94,
+                  sourceTitle: "Gemini Vision",
+                };
+                return applyMaterialAnalysisToRoom(
+                  {
+                    id: makeId("groom"),
+                    name: String(r.name || `Espacio ${idx + 1}`),
+                    x: Number(r.x || 0),
+                    y: Number(r.y || 0),
+                    width: Math.max(1.2, Number(r.width || 4)),
+                    height: Math.max(1.2, Number(r.height || 3.5)),
+                    wallThickness: 0.16,
+                    ceilingHeight: 2.65,
+                    floorMaterial: floorMat,
+                    wallColor: analysis.wallColor,
+                  },
+                  analysis
+                );
+              });
+
+              const tmpProj: FloorPlanProject = { ...project, rooms };
+              const cloudResult: UnifiedMapResult = {
+                rooms,
                 openings: (data.openings || []).map((o: Record<string, unknown>) => ({
                   id: makeId("gop"),
                   type: (o.type as FloorPlanProject["openings"][number]["type"]) || "door",
@@ -285,46 +421,47 @@ export function VideoAIStudio({
                   width: Number(f.width || 1.2),
                   depth: Number(f.depth || 0.8),
                   rotation: Number(f.rotation || 0),
-                  color: "#D4C5B2",
+                  color: String(f.color || "#D4C5B2"),
                 })),
-                photos: keyframes.slice(0, 4).map((k, idx) => ({
-                  id: makeId("vph"),
-                  title: `Video (${k.timeSec}s) #${idx + 1}`,
-                  dataUrl: k.dataUrl,
+                photos: mediaItems.slice(0, 6).map((m) => ({
+                  id: makeId("gph"),
+                  title: m.title,
+                  dataUrl: m.dataUrl,
                   createdAt: new Date().toISOString(),
-                  notes: "Fotograma extraído de Video → Plano.",
+                  notes: "Captura usada para mapa y análisis de materiales.",
                   annotations: [],
                 })),
+                summary: data.summary,
+                engine: "gemini",
+                quantities: computeMaterialQuantities(tmpProj),
               };
-              setReconstruction(cloudRec);
-              onToast("Plano arquitectónico reconstruido con Gemini Vision.");
+              setMapResult(cloudResult);
+              onToast("Mapa arquitectónico y acabados generados con Gemini Vision.");
               return;
             }
           }
         } catch {
-          // Graceful fallback to local CV analyzer
+          // Graceful fallback to built-in free Material & Map Analyzer
         }
       }
 
-      // 2. Built-in Free Local CV Reconstruction
-      const localRec = reconstructPlanLocallyFromVideo(keyframes, {
-        referenceLengthMeters: validRef,
-        spaceHint,
-        projectLabel: videoName,
+      // 2. Built-in Free Local Material Analyzer + Multi-Media Map Builder
+      const localResult = await buildMapAndMaterialsFromMedia(mediaItems, {
+        referenceMeters: validRef,
       });
-      setReconstruction(localRec);
-      onToast("Plano arquitectónico reconstruido desde tu video.");
+      setMapResult(localResult);
+      onToast("Mapa y análisis de acabados listos para aplicar al Plano 2D y Motor 3D.");
     } finally {
       setBusy(false);
     }
   };
 
-  // Export Rendered Video (.webm) via Canvas captureStream + MediaRecorder
+  // Export Rendered Video (.webm)
   const exportRenderedVideo = async () => {
     const vid = sourceVideoRef.current;
     const canvas = renderCanvasRef.current;
     if (!vid || !canvas || !videoUrl) {
-      onToast("Primero carga o graba un video.");
+      onToast("Primero carga, graba o genera un video.");
       return;
     }
 
@@ -379,7 +516,7 @@ export function VideoAIStudio({
       const outUrl = await finished;
       setRenderedDownloadUrl(outUrl);
       vid.loop = true;
-      onToast("Video renderizado listo para descargar y compartir.");
+      onToast("Video renderizado listo para descargar.");
     } catch {
       onToast("No se pudo exportar el video en este navegador.");
     } finally {
@@ -393,20 +530,20 @@ export function VideoAIStudio({
       <div className="studio-container">
         <div className="section-header">
           <div>
-            <h2 className="section-heading">Estudio de Video AI — Video → Plano y Video → Render</h2>
+            <h2 className="section-heading">Fotos y Videos → Mapa Arquitectónico y Análisis de Materiales</h2>
             <p className="section-desc">
-              Graba o sube un recorrido en video de tu casa o habitación para convertirlo en un plano CAD editable + 3D, o transformarlo en un video renderizado.
+              Combina fotografías y videos de recorrido para construir el mapa 2D/3D completo y detectar automáticamente los acabados reales (piso, muros, plafón y carpintería) aplicándolos a cada espacio.
             </p>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <div className="mode-tabs">
               <button
                 type="button"
-                className={`mode-tab ${subMode === "video-to-plan" ? "active" : ""}`}
-                onClick={() => setSubMode("video-to-plan")}
+                className={`mode-tab ${subMode === "media-to-map" ? "active" : ""}`}
+                onClick={() => setSubMode("media-to-map")}
               >
                 <Layers size={14} />
-                Video → Plano CAD
+                Fotos + Video → Mapa y Acabados
               </button>
               <button
                 type="button"
@@ -425,11 +562,28 @@ export function VideoAIStudio({
           </div>
         </div>
 
-        {/* Source Video Bar */}
-        <div className="panel-card" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        {/* Unified Multi-Media Capture Bar (Photos + Videos together!) */}
+        <div
+          className="panel-card"
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <input
-              ref={fileInputRef}
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              style={{ display: "none" }}
+              onChange={handleUploadPhotos}
+            />
+            <input
+              ref={videoInputRef}
               type="file"
               accept="video/*"
               capture="environment"
@@ -439,32 +593,55 @@ export function VideoAIStudio({
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => photoInputRef.current?.click()}
+              disabled={busy || isRecordingLive}
+            >
+              <ImageIcon size={15} />
+              Agregar Fotos (varias)
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => videoInputRef.current?.click()}
               disabled={busy || isRecordingLive}
             >
               <Upload size={15} />
-              Subir Video (.mp4 / .mov)
+              Agregar Video
             </button>
             {isRecordingLive ? (
               <button type="button" className="btn btn-warm" onClick={stopLiveRecording}>
                 <Square size={14} />
-                Detener Grabación ({recordSeconds}s)
+                Detener ({recordSeconds}s)
               </button>
             ) : (
               <button type="button" className="btn" onClick={startLiveRecording} disabled={busy}>
                 <Video size={15} />
-                Grabar Recorrido en Vivo
+                Grabar Video en Vivo
               </button>
             )}
-            <button type="button" className="btn btn-soft" onClick={handleLoadDemoVideo} disabled={busy || isRecordingLive}>
-              <Film size={15} />
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={handleLoadSampleMix}
+              disabled={busy || isRecordingLive}
+            >
+              <Plus size={14} />
+              Probar con Fotos Ejemplo
+            </button>
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={handleLoadDemoVideo}
+              disabled={busy || isRecordingLive}
+            >
+              <Film size={14} />
               Probar con Video Demo
             </button>
           </div>
-          {videoName && (
+          {mediaItems.length > 0 && (
             <span className="ai-badge">
               <CheckCircle2 size={12} />
-              {videoName}
+              {mediaItems.length} captura(s) listas
             </span>
           )}
         </div>
@@ -476,32 +653,20 @@ export function VideoAIStudio({
               <video ref={liveVideoRef} playsInline muted autoPlay />
             </div>
             <div style={{ textAlign: "center", fontSize: 13, color: "var(--accent-warm-hover)", fontWeight: 600 }}>
-              Grabando recorrido ({recordSeconds}s)... Camina lento enfocando las paredes y el piso, luego presiona Detener.
+              Grabando recorrido ({recordSeconds}s)... Enfoca piso, muros y techo lentamente y luego presiona Detener.
             </div>
           </div>
         )}
 
-        {/* ==================== MODE 1: VIDEO -> PLANO ==================== */}
-        {subMode === "video-to-plan" && (
+        {/* ==================== MODE 1: FOTOS + VIDEO -> MAPA Y ACABADOS ==================== */}
+        {subMode === "media-to-map" && (
           <div className="studio-grid">
+            {/* Left controls & result action card */}
             <div className="panel-card">
               <h3 className="panel-card-title">
-                <Layers size={16} />
-                Configuración de Escaneo de Video
+                <Palette size={16} />
+                Construcción de Mapa y Acabados
               </h3>
-
-              <div className="field">
-                <label>Tipo de recorrido</label>
-                <select
-                  className="input"
-                  value={spaceHint}
-                  onChange={(e) => setSpaceHint(e.target.value as typeof spaceHint)}
-                >
-                  <option value="auto">Detección automática de habitaciones</option>
-                  <option value="single_room">Una sola habitación / espacio</option>
-                  <option value="apartment">Departamento completo (varios espacios)</option>
-                </select>
-              </div>
 
               <div className="field">
                 <label>Medida de referencia (pared principal en metros)</label>
@@ -512,24 +677,46 @@ export function VideoAIStudio({
                   placeholder="Ej. 4.20"
                 />
                 <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
-                  Ayuda a calibrar a escala real el plano reconstruido (puedes ajustarlo después en CAD 2D).
+                  Todas las fotos y fotogramas del mismo espacio se fusionan y sus acabados reales se aplican al 2D, 3D y PDF.
                 </span>
               </div>
+
+              {project.photos.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={() =>
+                    addPhotoSources(
+                      project.photos.map((p, idx) => ({
+                        title: p.title,
+                        roomLabel:
+                          project.rooms.find((r) => r.id === p.roomId)?.name ||
+                          ROOM_NAME_SUGGESTIONS[idx % ROOM_NAME_SUGGESTIONS.length],
+                        dataUrl: p.dataUrl,
+                      }))
+                    )
+                  }
+                >
+                  <ImageIcon size={14} />
+                  Importar Fotos del Proyecto ({project.photos.length})
+                </button>
+              )}
 
               <button
                 type="button"
                 className="btn btn-primary"
                 style={{ height: 42 }}
-                disabled={busy || keyframes.length === 0}
-                onClick={runVideoToPlan}
+                disabled={busy || mediaItems.length === 0}
+                onClick={runUnifiedMapAndMaterials}
               >
                 {busy ? <Loader2 size={15} /> : <Sparkles size={15} />}
                 {busy
-                  ? `Analizando video (${progress}%)...`
-                  : "Reconstruir Plano Arquitectónico"}
+                  ? `Analizando materiales (${progress}%)...`
+                  : "Generar Mapa + Aplicar Materiales"}
               </button>
 
-              {reconstruction && (
+              {mapResult && (
                 <div
                   style={{
                     padding: 12,
@@ -541,78 +728,245 @@ export function VideoAIStudio({
                   }}
                 >
                   <div style={{ fontWeight: 700, fontSize: 13, color: "var(--accent-sage)" }}>
-                    ✓ Plano Listo ({reconstruction.engine === "gemini" ? "Gemini Vision" : "Motor Gratuito"})
+                    ✓ Mapa y Materiales Listos ({mapResult.engine === "gemini" ? "Gemini Vision" : "Motor Gratuito"})
                   </div>
-                  <div style={{ fontSize: 12.5, color: "var(--ink-primary)" }}>{reconstruction.summary}</div>
+                  <div style={{ fontSize: 12.2, color: "var(--ink-primary)" }}>{mapResult.summary}</div>
+
                   <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      onClick={() => onApplyReconstructedPlan(reconstruction, true)}
+                      onClick={() => onApplyUnifiedMap(mapResult, "replace")}
                     >
-                      Abrir como Plano CAD 2D + Motor 3D
+                      Abrir Mapa Nuevo en CAD 2D + Motor 3D
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-warm btn-sm"
+                      onClick={() => onApplyUnifiedMap(mapResult, "materials_only")}
+                    >
+                      Aplicar Acabados Detectados al Plano Actual
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() => onApplyReconstructedPlan(reconstruction, false)}
+                      onClick={() => onApplyUnifiedMap(mapResult, "append")}
                     >
-                      Agregar al Plano Actual
+                      Anexar Espacios al Plano Actual
                     </button>
                   </div>
                 </div>
               )}
+
+              {mediaItems.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger-soft"
+                  onClick={() => {
+                    setMediaItems([]);
+                    setMapResult(null);
+                  }}
+                >
+                  <Trash2 size={13} />
+                  Limpiar Capturas
+                </button>
+              )}
             </div>
 
+            {/* Right stage: Per-Capture Material Cards + Reconstructed Map Schedule */}
             <div className="panel-card">
-              <h3 className="panel-card-title">Fotogramas Clave y Espacios Detectados</h3>
+              <h3 className="panel-card-title">
+                Análisis de Materiales por Foto / Video ({mediaItems.length})
+              </h3>
 
-              {keyframes.length > 0 ? (
+              {mediaItems.length > 0 ? (
                 <>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 10 }}>
-                    {keyframes.map((kf, idx) => (
-                      <div
-                        key={kf.id}
-                        style={{
-                          border: "1px solid var(--border-subtle)",
-                          borderRadius: 10,
-                          overflow: "hidden",
-                          background: "var(--bg-subtle)",
-                        }}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={kf.dataUrl}
-                          alt={`Frame ${idx + 1}`}
-                          style={{ width: "100%", aspectRatio: "16/10", objectFit: "cover", display: "block" }}
-                        />
-                        <div style={{ padding: "6px 8px", fontSize: 11.5, display: "flex", justifyContent: "space-between" }}>
-                          <strong>{kf.timeSec}s</strong>
-                          <span style={{ color: "var(--ink-secondary)" }}>
-                            {FLOOR_MATERIALS[kf.dominantFloor].label.split(" ")[0]}
-                          </span>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(235px, 1fr))",
+                      gap: 12,
+                    }}
+                  >
+                    {mediaItems.map((item) => {
+                      const a = item.analysis;
+                      return (
+                        <div
+                          key={item.id}
+                          style={{
+                            border: "1px solid var(--border-subtle)",
+                            borderRadius: 12,
+                            overflow: "hidden",
+                            background: "var(--bg-subtle)",
+                            display: "flex",
+                            flexDirection: "column",
+                          }}
+                        >
+                          <div style={{ position: "relative" }}>
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={item.dataUrl}
+                              alt={item.title}
+                              style={{ width: "100%", aspectRatio: "16/10", objectFit: "cover", display: "block" }}
+                            />
+                            <span
+                              style={{
+                                position: "absolute",
+                                top: 7,
+                                left: 7,
+                                padding: "2px 7px",
+                                borderRadius: 99,
+                                background: "rgba(24,23,21,0.78)",
+                                color: "#fff",
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                              }}
+                            >
+                              {item.kind === "video_frame" ? `🎥 ${item.timeSec}s` : "📷 Foto"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setMediaItems((prev) => prev.filter((x) => x.id !== item.id))}
+                              style={{
+                                position: "absolute",
+                                top: 7,
+                                right: 7,
+                                width: 24,
+                                height: 24,
+                                borderRadius: 99,
+                                border: "none",
+                                background: "rgba(24,23,21,0.72)",
+                                color: "#fff",
+                                display: "grid",
+                                placeItems: "center",
+                              }}
+                              title="Quitar"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+
+                          <div style={{ padding: 10, display: "flex", flexDirection: "column", gap: 7 }}>
+                            <div className="field">
+                              <label style={{ fontSize: 11 }}>Espacio en el mapa</label>
+                              <input
+                                className="input"
+                                style={{ height: 29, fontSize: 12.5, fontWeight: 600 }}
+                                value={item.roomLabel}
+                                onChange={(e) =>
+                                  setMediaItems((prev) =>
+                                    prev.map((x) =>
+                                      x.id === item.id ? { ...x, roomLabel: e.target.value } : x
+                                    )
+                                  )
+                                }
+                              />
+                            </div>
+
+                            {a && (
+                              <>
+                                {/* Real extracted color palette strip */}
+                                <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                                  {a.palette.map((hex, i) => (
+                                    <span
+                                      key={i}
+                                      title={hex}
+                                      style={{
+                                        flex: 1,
+                                        height: 12,
+                                        borderRadius: 4,
+                                        background: hex,
+                                        border: "1px solid rgba(0,0,0,0.12)",
+                                      }}
+                                    />
+                                  ))}
+                                </div>
+                                <div style={{ fontSize: 11.5, color: "var(--ink-secondary)", lineHeight: 1.45 }}>
+                                  <div>
+                                    <strong>Piso:</strong> {a.floorFinishLabel}
+                                  </div>
+                                  <div>
+                                    <strong>Muro:</strong> {a.wallFinishLabel}{" "}
+                                    <span
+                                      style={{
+                                        display: "inline-block",
+                                        width: 9,
+                                        height: 9,
+                                        borderRadius: 2,
+                                        background: a.wallColor,
+                                        border: "1px solid rgba(0,0,0,0.2)",
+                                        verticalAlign: "middle",
+                                      }}
+                                    />
+                                  </div>
+                                  <div>
+                                    <strong>Plafón:</strong> {a.ceilingFinishLabel}
+                                  </div>
+                                  <div>
+                                    <strong>Carpintería:</strong> {a.trimLabel}
+                                  </div>
+                                </div>
+                              </>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
-                  {reconstruction && (
-                    <div style={{ marginTop: 8 }}>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: "var(--ink-muted)", marginBottom: 6 }}>
-                        ESPACIOS RECONSTRUIDOS ({reconstruction.rooms.length})
+                  {/* Unified Material Schedule & Map Summary */}
+                  {mapResult && (
+                    <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 10 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: "var(--ink-muted)" }}>
+                        CUADRO DE ACABADOS Y CUANTIFICACIÓN DEL MAPA
                       </div>
                       <div className="room-summary-list">
-                        {reconstruction.rooms.map((r) => (
-                          <div key={r.id} className="room-summary-row">
+                        {mapResult.rooms.map((r) => (
+                          <div key={r.id} className="room-summary-row" style={{ alignItems: "flex-start" }}>
                             <div>
-                              <div className="room-summary-name">{r.name}</div>
-                              <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
-                                Piso: {FLOOR_MATERIALS[r.floorMaterial].label} · {formatLength(r.width, project.unit)} × {formatLength(r.height, project.unit)}
+                              <div className="room-summary-name">
+                                {r.name}{" "}
+                                <span style={{ fontWeight: 500, color: "var(--ink-muted)", fontSize: 11.5 }}>
+                                  ({formatLength(r.width, project.unit)} × {formatLength(r.height, project.unit)})
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 11.5, color: "var(--ink-secondary)", marginTop: 2 }}>
+                                Piso: <strong>{r.materialAnalysis?.floorFinishLabel || FLOOR_MATERIALS[r.floorMaterial].label}</strong> · Muro:{" "}
+                                <strong>{WALL_FINISHES[r.wallFinish || "yeso_liso"].label}</strong> · Techo:{" "}
+                                <strong>{CEILING_FINISHES[r.ceilingFinish || "yeso_blanco"].label}</strong> · Marcos:{" "}
+                                <strong>{TRIM_MATERIALS[r.trimMaterial || "madera_natural"].label}</strong>
                               </div>
                             </div>
                             <div className="room-summary-meta">{formatArea(r.width * r.height, project.unit)}</div>
                           </div>
                         ))}
+                      </div>
+
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(3, 1fr)",
+                          gap: 8,
+                          padding: 10,
+                          borderRadius: 10,
+                          background: "var(--bg-subtle)",
+                          border: "1px solid var(--border-subtle)",
+                          fontFamily: "var(--font-mono-stack)",
+                          fontSize: 12,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>PISO TOTAL</div>
+                          <strong>{mapResult.quantities.totalFloorM2.toFixed(1)} m²</strong>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>MUROS NETOS</div>
+                          <strong>{mapResult.quantities.totalWallM2.toFixed(1)} m²</strong>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>PLAFÓN / TECHO</div>
+                          <strong>{mapResult.quantities.totalCeilingM2.toFixed(1)} m²</strong>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -620,7 +974,7 @@ export function VideoAIStudio({
               ) : (
                 <div style={{ padding: 44, textAlign: "center", color: "var(--ink-muted)" }}>
                   <p style={{ marginTop: 0 }}>
-                    Sube un video grabado con tu celular caminando por la casa, o presiona <strong>&quot;Probar con Video Demo&quot;</strong> para ver cómo PlanoMágico extrae los fotogramas y construye el plano CAD + 3D.
+                    Sube <strong>varias fotos de tus habitaciones</strong>, agrega un <strong>video de recorrido</strong>, o toca <strong>&quot;Probar con Fotos Ejemplo&quot;</strong> / <strong>&quot;Probar con Video Demo&quot;</strong> para ver cómo se construye el mapa con el análisis real de materiales aplicado a cada acabado.
                   </p>
                 </div>
               )}
@@ -701,7 +1055,9 @@ export function VideoAIStudio({
 
             <div className="panel-card">
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <h3 className="panel-card-title">Vista Previa en Vivo (Antes / Después)</h3>
+                <h3 className="panel-card-title">
+                  Vista Previa en Vivo ({videoName || "Sin video"})
+                </h3>
                 {videoUrl && (
                   <button
                     type="button"
@@ -768,7 +1124,7 @@ export function VideoAIStudio({
                 </>
               ) : (
                 <div style={{ padding: 48, textAlign: "center", color: "var(--ink-muted)" }}>
-                  Sube un video o presiona <strong>&quot;Probar con Video Demo&quot;</strong> arriba para ver el render en tiempo real con divisor Antes / Después.
+                  Agrega un video arriba o toca <strong>&quot;Probar con Video Demo&quot;</strong> para renderizarlo en vivo.
                 </div>
               )}
             </div>

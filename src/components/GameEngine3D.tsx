@@ -2,8 +2,9 @@
 
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import * as THREE from "three";
-import { CameraMode3D, FloorMaterial, FloorPlanProject, LightingPreset } from "@/types/plan";
+import { CameraMode3D, FloorMaterial, FloorPlanProject, LightingPreset, TrimMaterial, WallFinish } from "@/types/plan";
 import { FLOOR_MATERIALS } from "@/lib/templates";
+import { TRIM_MATERIALS, WALL_FINISHES } from "@/lib/materialAnalyzer";
 import {
   Camera,
   Compass,
@@ -36,27 +37,27 @@ interface GameEngine3DProps {
   isVoiceListening: boolean;
 }
 
-function createProceduralTexture(material: FloorMaterial): THREE.CanvasTexture {
+function createProceduralTexture(material: FloorMaterial, customTint?: string): THREE.CanvasTexture {
   const c = document.createElement("canvas");
   c.width = 256;
   c.height = 256;
   const ctx = c.getContext("2d")!;
   const spec = FLOOR_MATERIALS[material];
 
-  ctx.fillStyle = spec.fill;
+  ctx.fillStyle = customTint || spec.fill;
   ctx.fillRect(0, 0, 256, 256);
 
   if (material === "wood") {
     for (let y = 0; y < 256; y += 32) {
-      ctx.fillStyle = y % 64 === 0 ? "#E8D5BC" : "#DFC8AC";
+      ctx.fillStyle = y % 64 === 0 ? "rgba(255,255,255,0.08)" : "rgba(65,38,14,0.07)";
       ctx.fillRect(0, y, 256, 31);
-      ctx.strokeStyle = "rgba(120, 82, 48, 0.22)";
+      ctx.strokeStyle = "rgba(105, 68, 36, 0.25)";
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(256, y);
       ctx.stroke();
       for (let g = 0; g < 6; g++) {
-        ctx.strokeStyle = "rgba(130, 92, 56, 0.08)";
+        ctx.strokeStyle = "rgba(120, 82, 46, 0.09)";
         ctx.beginPath();
         ctx.moveTo(0, y + g * 5 + 2);
         ctx.lineTo(256, y + g * 5 + 3);
@@ -64,11 +65,11 @@ function createProceduralTexture(material: FloorMaterial): THREE.CanvasTexture {
       }
     }
   } else if (material === "marble") {
-    ctx.strokeStyle = "rgba(155, 148, 138, 0.25)";
+    ctx.strokeStyle = "rgba(145, 138, 128, 0.26)";
     ctx.lineWidth = 2;
     ctx.strokeRect(1, 1, 254, 254);
     for (let i = 0; i < 9; i++) {
-      ctx.strokeStyle = "rgba(170, 162, 152, 0.16)";
+      ctx.strokeStyle = "rgba(160, 152, 142, 0.18)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(i * 30, 0);
@@ -76,7 +77,7 @@ function createProceduralTexture(material: FloorMaterial): THREE.CanvasTexture {
       ctx.stroke();
     }
   } else if (material === "tile" || material === "terracotta") {
-    ctx.strokeStyle = material === "terracotta" ? "rgba(140, 74, 46, 0.35)" : "rgba(130, 126, 120, 0.3)";
+    ctx.strokeStyle = material === "terracotta" ? "rgba(130, 64, 38, 0.35)" : "rgba(120, 116, 110, 0.3)";
     ctx.lineWidth = 2;
     for (let i = 0; i <= 256; i += 64) {
       ctx.beginPath();
@@ -93,8 +94,84 @@ function createProceduralTexture(material: FloorMaterial): THREE.CanvasTexture {
     }
   } else {
     for (let i = 0; i < 400; i++) {
-      ctx.fillStyle = "rgba(90, 85, 80, 0.06)";
+      ctx.fillStyle = "rgba(90, 85, 80, 0.07)";
       ctx.fillRect((i * 53) % 256, (i * 97) % 256, 4, 4);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createProceduralWallTexture(finish: WallFinish, baseColor: string): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = baseColor || "#F5F1E9";
+  ctx.fillRect(0, 0, 256, 256);
+
+  if (finish === "chukum_estuco") {
+    for (let i = 0; i < 180; i++) {
+      ctx.fillStyle = i % 2 === 0 ? "rgba(110, 88, 66, 0.05)" : "rgba(255, 250, 242, 0.08)";
+      ctx.beginPath();
+      ctx.arc((i * 67) % 256, (i * 91) % 256, 10 + (i % 18), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (finish === "azulejo") {
+    ctx.strokeStyle = "rgba(120, 124, 128, 0.34)";
+    ctx.lineWidth = 2;
+    for (let y = 0; y <= 256; y += 32) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(256, y);
+      ctx.stroke();
+    }
+    for (let x = 0; x <= 256; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 256);
+      ctx.stroke();
+    }
+  } else if (finish === "concreto_aparente") {
+    ctx.strokeStyle = "rgba(70, 72, 75, 0.22)";
+    ctx.lineWidth = 1.5;
+    for (let y = 0; y < 256; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(256, y);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 360; i++) {
+      ctx.fillStyle = "rgba(60, 60, 62, 0.08)";
+      ctx.fillRect((i * 41) % 256, (i * 79) % 256, 3, 3);
+    }
+  } else if (finish === "ladrillo") {
+    ctx.strokeStyle = "rgba(232, 224, 214, 0.55)";
+    ctx.lineWidth = 2.5;
+    for (let row = 0; row < 8; row++) {
+      const y = row * 32;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(256, y);
+      ctx.stroke();
+      const offset = row % 2 === 0 ? 0 : 32;
+      for (let x = offset; x < 256; x += 64) {
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, y + 32);
+        ctx.stroke();
+      }
+    }
+  } else if (finish === "madera_lambrin") {
+    for (let x = 0; x < 256; x += 16) {
+      ctx.fillStyle = x % 32 === 0 ? "rgba(92, 58, 28, 0.14)" : "rgba(255, 240, 220, 0.08)";
+      ctx.fillRect(x, 0, 14, 256);
+      ctx.fillStyle = "rgba(40, 24, 12, 0.34)";
+      ctx.fillRect(x + 14, 0, 2, 256);
     }
   }
 
@@ -405,10 +482,16 @@ export const GameEngine3D = React.forwardRef<GameEngine3DHandle, GameEngine3DPro
         minZ = Infinity,
         maxZ = -Infinity;
 
-      const textureCache = new Map<FloorMaterial, THREE.CanvasTexture>();
-      const getFloorTex = (m: FloorMaterial) => {
-        if (!textureCache.has(m)) textureCache.set(m, createProceduralTexture(m));
-        return textureCache.get(m)!;
+      const textureCache = new Map<string, THREE.CanvasTexture>();
+      const getFloorTex = (m: FloorMaterial, tint?: string) => {
+        const key = `f:${m}:${tint || ""}`;
+        if (!textureCache.has(key)) textureCache.set(key, createProceduralTexture(m, tint));
+        return textureCache.get(key)!;
+      };
+      const getWallTex = (finish: WallFinish, color: string) => {
+        const key = `w:${finish}:${color}`;
+        if (!textureCache.has(key)) textureCache.set(key, createProceduralWallTexture(finish, color));
+        return textureCache.get(key)!;
       };
 
       const glassMat = new THREE.MeshPhysicalMaterial({
@@ -418,10 +501,8 @@ export const GameEngine3D = React.forwardRef<GameEngine3DHandle, GameEngine3DPro
         roughness: 0.08,
         metalness: 0.1,
       });
-      const frameMat = new THREE.MeshStandardMaterial({ color: 0x6f5137, roughness: 0.6 });
-      const doorLeafMat = new THREE.MeshStandardMaterial({ color: 0xa67c52, roughness: 0.55 });
 
-      // Helper to build a wall segment with real cut-outs for doors & windows!
+      // Helper to build a wall segment with real cut-outs for doors & windows using room's real analyzed finishes!
       const buildWallSegmentWithOpenings = (
         x1: number,
         z1: number,
@@ -429,7 +510,10 @@ export const GameEngine3D = React.forwardRef<GameEngine3DHandle, GameEngine3DPro
         z2: number,
         wallH: number,
         thickness: number,
-        wallColor: string
+        wallColor: string,
+        wallFinish: WallFinish = "yeso_liso",
+        trimMaterial: TrimMaterial = "madera_natural",
+        trimColor?: string
       ) => {
         const dx = x2 - x1;
         const dz = z2 - z1;
@@ -439,10 +523,24 @@ export const GameEngine3D = React.forwardRef<GameEngine3DHandle, GameEngine3DPro
         const uz = dz / len;
         const angle = Math.atan2(dz, dx);
 
+        const wallTex = getWallTex(wallFinish, wallColor).clone();
+        wallTex.needsUpdate = true;
+        wallTex.repeat.set(Math.max(1, len / 1.8), Math.max(1, wallH / 1.8));
         const wallMat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(wallColor || "#F5F1E9"),
-          roughness: 0.88,
-          metalness: 0.02,
+          map: wallTex,
+          roughness: WALL_FINISHES[wallFinish].roughness,
+          metalness: wallFinish === "azulejo" ? 0.08 : 0.02,
+        });
+
+        const trimSpec = TRIM_MATERIALS[trimMaterial];
+        const frameMat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(trimColor || trimSpec.defaultHex),
+          roughness: trimSpec.roughness,
+          metalness: trimSpec.metalness,
+        });
+        const doorLeafMat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(trimMaterial === "madera_natural" ? "#A67C52" : trimColor || trimSpec.defaultHex),
+          roughness: 0.55,
         });
 
         // Find openings along this wall segment
@@ -485,7 +583,7 @@ export const GameEngine3D = React.forwardRef<GameEngine3DHandle, GameEngine3DPro
             const headH = Math.min(wallH - 0.25, 2.25);
             addPiece(cut.start, cut.end, 0.06, sillH, wallMat);
             addPiece(cut.start, cut.end, headH, wallH, wallMat);
-            // Glass pane & wooden frame
+            // Glass pane & room-matched trim frame
             addPiece(cut.start, cut.end, sillH, headH, glassMat, 0.03);
             addPiece(cut.start, cut.end, sillH, sillH + 0.06, frameMat, thickness + 0.03);
             addPiece(cut.start, cut.end, headH - 0.06, headH, frameMat, thickness + 0.03);
@@ -494,7 +592,6 @@ export const GameEngine3D = React.forwardRef<GameEngine3DHandle, GameEngine3DPro
             const doorH = Math.min(wallH - 0.2, 2.18);
             addPiece(cut.start, cut.end, doorH, wallH, wallMat);
             if (cut.op.type !== "arch") {
-              // Wooden jambs + slightly open 3D door panel so user can walk through!
               addPiece(cut.start, cut.start + 0.06, 0.06, doorH, frameMat, thickness + 0.02);
               addPiece(cut.end - 0.06, cut.end, 0.06, doorH, frameMat, thickness + 0.02);
               if (cut.op.type === "door" || cut.op.type === "double_door") {
@@ -526,13 +623,14 @@ export const GameEngine3D = React.forwardRef<GameEngine3DHandle, GameEngine3DPro
         minZ = Math.min(minZ, room.y);
         maxZ = Math.max(maxZ, room.y + room.height);
 
-        const tex = getFloorTex(room.floorMaterial).clone();
+        const tex = getFloorTex(room.floorMaterial, room.floorTint).clone();
         tex.needsUpdate = true;
         tex.repeat.set(Math.max(1, room.width / 2), Math.max(1, room.height / 2));
 
+        const floorRough = room.floorMaterial === "marble" ? 0.3 : room.floorMaterial === "tile" ? 0.55 : 0.78;
         const floorMesh = new THREE.Mesh(
           new THREE.BoxGeometry(room.width, 0.08, room.height),
-          new THREE.MeshStandardMaterial({ map: tex, roughness: 0.78 })
+          new THREE.MeshStandardMaterial({ map: tex, roughness: floorRough })
         );
         floorMesh.position.set(room.x + room.width / 2, 0.02, room.y + room.height / 2);
         floorMesh.receiveShadow = true;
@@ -540,17 +638,35 @@ export const GameEngine3D = React.forwardRef<GameEngine3DHandle, GameEngine3DPro
 
         const wh = room.ceilingHeight || project.defaultCeilingHeight || 2.7;
         const t = room.wallThickness || 0.16;
+        const wf: WallFinish = room.wallFinish || "yeso_liso";
+        const tm: TrimMaterial = room.trimMaterial || "madera_natural";
 
-        buildWallSegmentWithOpenings(room.x, room.y, room.x + room.width, room.y, wh, t, room.wallColor);
-        buildWallSegmentWithOpenings(room.x, room.y + room.height, room.x + room.width, room.y + room.height, wh, t, room.wallColor);
-        buildWallSegmentWithOpenings(room.x, room.y, room.x, room.y + room.height, wh, t, room.wallColor);
-        buildWallSegmentWithOpenings(room.x + room.width, room.y, room.x + room.width, room.y + room.height, wh, t, room.wallColor);
+        buildWallSegmentWithOpenings(room.x, room.y, room.x + room.width, room.y, wh, t, room.wallColor, wf, tm, room.trimColor);
+        buildWallSegmentWithOpenings(room.x, room.y + room.height, room.x + room.width, room.y + room.height, wh, t, room.wallColor, wf, tm, room.trimColor);
+        buildWallSegmentWithOpenings(room.x, room.y, room.x, room.y + room.height, wh, t, room.wallColor, wf, tm, room.trimColor);
+        buildWallSegmentWithOpenings(room.x + room.width, room.y, room.x + room.width, room.y + room.height, wh, t, room.wallColor, wf, tm, room.trimColor);
+
+        // Exposed wood ceiling beams when analyzed/set as vigas_madera
+        if (room.ceilingFinish === "vigas_madera") {
+          const beamMat = new THREE.MeshStandardMaterial({ color: 0x8b623c, roughness: 0.72 });
+          const count = Math.max(2, Math.floor(room.height / 1.1));
+          for (let bi = 1; bi <= count; bi++) {
+            const bz = room.y + (room.height / (count + 1)) * bi;
+            const beam = new THREE.Mesh(new THREE.BoxGeometry(room.width - 0.1, 0.14, 0.12), beamMat);
+            beam.position.set(room.x + room.width / 2, wh - 0.08, bz);
+            beam.castShadow = true;
+            scene.add(beam);
+          }
+        }
 
         // Optional ceiling / roof slab
         if (showRoof) {
           const roof = new THREE.Mesh(
             new THREE.BoxGeometry(room.width + t, 0.1, room.height + t),
-            new THREE.MeshStandardMaterial({ color: 0xf7f4ee, roughness: 0.9 })
+            new THREE.MeshStandardMaterial({
+              color: new THREE.Color(room.ceilingColor || "#F7F4EE"),
+              roughness: 0.9,
+            })
           );
           roof.position.set(room.x + room.width / 2, wh + 0.05, room.y + room.height / 2);
           scene.add(roof);

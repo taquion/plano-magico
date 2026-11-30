@@ -335,9 +335,9 @@ export const FloorPlanCanvas2D = React.forwardRef<Canvas2DHandle, FloorPlanCanva
         const mat = FLOOR_MATERIALS[room.floorMaterial];
         const isSelected = selection?.kind === "room" && selection.id === room.id;
 
-        // Floor fill
+        // Floor fill (uses real analyzed floorTint when present!)
         ctx.save();
-        ctx.fillStyle = isCad ? "#FFFFFF" : mat.fill;
+        ctx.fillStyle = isCad ? "#FFFFFF" : room.floorTint || mat.fill;
         ctx.fillRect(p.x, p.y, rw, rh);
 
         // Floor architectural texture pattern
@@ -381,12 +381,12 @@ export const FloorPlanCanvas2D = React.forwardRef<Canvas2DHandle, FloorPlanCanva
 
         // Inner fine CAD wall line
         if (wallPx >= 7) {
-          ctx.strokeStyle = isCad ? "#E6E0D6" : "rgba(255,255,255,0.22)";
+          ctx.strokeStyle = isCad ? "#E6E0D6" : room.wallColor || "rgba(255,255,255,0.22)";
           ctx.lineWidth = Math.max(1.5, wallPx - 4);
           ctx.strokeRect(p.x, p.y, rw, rh);
         }
 
-        // Room title & real-time Area label
+        // Room title, real-time Area, and analyzed Finish callout
         const cx = p.x + rw / 2;
         const cy = p.y + rh / 2;
         ctx.textAlign = "center";
@@ -397,6 +397,15 @@ export const FloorPlanCanvas2D = React.forwardRef<Canvas2DHandle, FloorPlanCanva
         ctx.fillStyle = "#5C574F";
         ctx.font = `600 ${Math.max(10, Math.min(12.5, view.scale * 0.19))}px var(--font-mono), monospace`;
         ctx.fillText(formatArea(room.width * room.height, project.unit), cx, cy + 9);
+        if (room.materialAnalysis && view.scale >= 42 && rh >= 72) {
+          ctx.fillStyle = "#1B5A68";
+          ctx.font = "600 9.5px sans-serif";
+          ctx.fillText(
+            `${room.materialAnalysis.floorFinishLabel.split(" ")[0]} · ${room.materialAnalysis.wallFinishLabel.split(" ")[0]}`,
+            cx,
+            cy + 23
+          );
+        }
 
         // Architectural dimension lines (Cotas)
         if (showDimensions) {

@@ -274,13 +274,17 @@ export function parseLocalSpanishCommand(
     };
   }
 
-  // 5. Video -> Plan & Video -> Render voice commands
-  if (/video a plano|video.*plano|escanea.*video|video a render|video.*render|estudio de video|\bvideo\b/.test(norm)) {
+  // 5. Photos + Video -> Map & Materials & Video -> Render voice commands
+  if (
+    /video a plano|video.*plano|escanea.*video|video a render|video.*render|estudio de video|mapa.*foto|foto.*mapa|analiza.*material|analisis.*material|acabados|\bvideo\b/.test(
+      norm
+    )
+  ) {
     const isRender = /render/.test(norm);
     return {
       reply: isRender
-        ? "Abriendo el Estudio de Video AI en modo Video → Render para transformar tu recorrido en tiempo real."
-        : "Abriendo el Estudio de Video AI en modo Video → Plano para convertir un video en plano arquitectónico editable y 3D.",
+        ? "Abriendo Mapa y Video AI en modo Video → Render para transformar tu recorrido en tiempo real."
+        : "Abriendo Mapa y Video AI: agrega tus fotos y/o videos para construir el mapa completo y aplicar los materiales detectados a cada acabado (piso, muros, plafón y carpintería).",
       actions: [{ type: "set_workspace_tab", tab: "video" }],
     };
   }

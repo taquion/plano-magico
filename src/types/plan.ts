@@ -25,6 +25,45 @@ export type FloorMaterial =
   | "terracotta"
   | "grass";
 
+export type WallFinish =
+  | "yeso_liso"
+  | "chukum_estuco"
+  | "azulejo"
+  | "concreto_aparente"
+  | "ladrillo"
+  | "madera_lambrin";
+
+export type CeilingFinish =
+  | "yeso_blanco"
+  | "vigas_madera"
+  | "concreto"
+  | "plafon";
+
+export type TrimMaterial =
+  | "madera_natural"
+  | "aluminio_negro"
+  | "aluminio_blanco"
+  | "herreria";
+
+export interface RoomMaterialAnalysis {
+  floorMaterial: FloorMaterial;
+  floorTint: string;
+  floorFinishLabel: string;
+  wallColor: string;
+  wallFinish: WallFinish;
+  wallFinishLabel: string;
+  ceilingColor: string;
+  ceilingFinish: CeilingFinish;
+  ceilingFinishLabel: string;
+  trimColor: string;
+  trimMaterial: TrimMaterial;
+  trimLabel: string;
+  accentColor: string;
+  palette: string[];
+  confidence: number;
+  sourceTitle?: string;
+}
+
 export type OpeningType =
   | "door"
   | "double_door"
@@ -82,7 +121,15 @@ export interface Room {
   wallThickness: number; // meters (e.g. 0.15)
   ceilingHeight: number; // meters (e.g. 2.7)
   floorMaterial: FloorMaterial;
+  floorTint?: string;
   wallColor: string;
+  wallFinish?: WallFinish;
+  ceilingColor?: string;
+  ceilingFinish?: CeilingFinish;
+  trimColor?: string;
+  trimMaterial?: TrimMaterial;
+  accentColor?: string;
+  materialAnalysis?: RoomMaterialAnalysis;
   notes?: string;
 }
 

@@ -1,6 +1,12 @@
 import { FloorPlanProject } from "@/types/plan";
 import { computeProjectMetrics, distanceMeters, formatArea, formatLength } from "@/lib/units";
 import { FLOOR_MATERIALS } from "@/lib/templates";
+import {
+  CEILING_FINISHES,
+  computeMaterialQuantities,
+  TRIM_MATERIALS,
+  WALL_FINISHES,
+} from "@/lib/materialAnalyzer";
 
 function dxfLine(layer: string, x1: number, y1: number, x2: number, y2: number, color = 7): string {
   // Invert Y so DXF Cartesian +Y points North (matching standard AutoCAD convention)
@@ -545,32 +551,48 @@ export function triggerDataUrlDownload(filename: string, dataUrl: string): void 
 export function openPrintableArchitecturalPDF(project: FloorPlanProject): void {
   const svg = generateArchitecturalSVG(project);
   const metrics = computeProjectMetrics(project);
-  const rows = metrics.roomsBreakdown
-    .map(
-      (r) =>
-        `<tr><td>${escXml(r.name)}</td><td>${formatLength(r.width, project.unit)}</td><td>${formatLength(
-          r.height,
-          project.unit
-        )}</td><td><strong>${formatArea(r.areaM2, project.unit)}</strong></td><td>${formatLength(
-          r.perimeterM,
-          project.unit
-        )}</td></tr>`
-    )
+  const quantities = computeMaterialQuantities(project);
+
+  const rows = project.rooms
+    .map((room) => {
+      const area = room.width * room.height;
+      const perim = 2 * (room.width + room.height);
+      const floorLbl = room.materialAnalysis?.floorFinishLabel || FLOOR_MATERIALS[room.floorMaterial].label;
+      const wallLbl = WALL_FINISHES[room.wallFinish || "yeso_liso"].label;
+      const ceilLbl = CEILING_FINISHES[room.ceilingFinish || "yeso_blanco"].label;
+      const trimLbl = TRIM_MATERIALS[room.trimMaterial || "madera_natural"].label;
+      return `<tr>
+        <td><strong>${escXml(room.name)}</strong></td>
+        <td>${formatLength(room.width, project.unit)} × ${formatLength(room.height, project.unit)}</td>
+        <td><strong>${formatArea(area, project.unit)}</strong></td>
+        <td>${formatLength(perim, project.unit)}</td>
+        <td>${escXml(floorLbl)}</td>
+        <td>${escXml(wallLbl)} (${escXml(room.wallColor)})</td>
+        <td>${escXml(ceilLbl)} / ${escXml(trimLbl)}</td>
+      </tr>`;
+    })
     .join("");
+
+  const quantRows = [
+    ...quantities.byFloor.map((f) => `<tr><td>Piso</td><td>${escXml(f.label)}</td><td><strong>${f.areaM2.toFixed(2)} m²</strong></td></tr>`),
+    ...quantities.byWall.map((w) => `<tr><td>Muro (neto)</td><td>${escXml(w.label)} (${escXml(w.color)})</td><td><strong>${w.areaM2.toFixed(2)} m²</strong></td></tr>`),
+    ...quantities.byCeiling.map((c) => `<tr><td>Plafón / Techo</td><td>${escXml(c.label)}</td><td><strong>${c.areaM2.toFixed(2)} m²</strong></td></tr>`),
+  ].join("");
 
   const html = `<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
-<title>${escXml(project.name)} — Lámina Arquitectónica</title>
+<title>${escXml(project.name)} — Lámina Arquitectónica y Acabados</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 24px; color: #1d1c1a; }
   h1 { margin: 0 0 4px; font-size: 20px; }
-  p { margin: 0 0 16px; color: #5c574f; font-size: 13px; }
+  h2 { margin: 18px 0 8px; font-size: 15px; }
+  p { margin: 0 0 14px; color: #5c574f; font-size: 13px; }
   .plan-box { width: 100%; border: 1px solid #d3cabd; border-radius: 8px; overflow: hidden; margin-bottom: 18px; }
   .plan-box svg { width: 100%; height: auto; display: block; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { padding: 8px 10px; border: 1px solid #e6e0d6; text-align: left; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 14px; }
+  th, td { padding: 7px 9px; border: 1px solid #e6e0d6; text-align: left; }
   th { background: #f4f1eb; font-weight: 700; }
   @media print { .no-print { display: none; } body { margin: 8mm; } }
 </style>
@@ -579,23 +601,32 @@ export function openPrintableArchitecturalPDF(project: FloorPlanProject): void {
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
     <div>
       <h1>${escXml(project.name)}</h1>
-      <p>Lámina Arquitectónica y Cuadro de Áreas · Generado en PlanoMágico</p>
+      <p>Lámina Arquitectónica, Cuadro de Áreas y Especificación de Acabados · PlanoMágico</p>
     </div>
     <button class="no-print" onclick="window.print()" style="padding:8px 14px;background:#1b5a68;color:#fff;border:none;border-radius:6px;font-weight:600;cursor:pointer;">Imprimir / Guardar PDF</button>
   </div>
   <div class="plan-box">${svg}</div>
+  <h2>Cuadro de Áreas y Acabados por Espacio</h2>
   <table>
     <thead>
-      <tr><th>Espacio</th><th>Ancho</th><th>Largo</th><th>Área</th><th>Perímetro</th></tr>
+      <tr><th>Espacio</th><th>Medidas</th><th>Área</th><th>Perímetro</th><th>Piso</th><th>Muros</th><th>Plafón / Carpintería</th></tr>
     </thead>
     <tbody>
       ${rows}
       <tr style="background:#f8f6f2;">
-        <td colspan="3"><strong>TOTAL CONSTRUIDO (${metrics.roomCount} espacios)</strong></td>
+        <td colspan="2"><strong>TOTAL (${metrics.roomCount} espacios)</strong></td>
         <td><strong>${formatArea(metrics.totalAreaM2, project.unit)}</strong></td>
         <td><strong>${formatLength(metrics.totalPerimeterM, project.unit)}</strong></td>
+        <td colspan="3">Piso: ${quantities.totalFloorM2.toFixed(1)} m² · Muros netos: ${quantities.totalWallM2.toFixed(1)} m²</td>
       </tr>
     </tbody>
+  </table>
+  <h2>Resumen de Cuantificación de Materiales</h2>
+  <table>
+    <thead>
+      <tr><th>Superficie</th><th>Acabado Especificado</th><th>Cantidad Estimada</th></tr>
+    </thead>
+    <tbody>${quantRows}</tbody>
   </table>
 </body>
 </html>`;

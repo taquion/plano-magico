@@ -579,7 +579,7 @@ export function PlanoMagicoApp() {
               onClick={() => setActiveTab("video")}
             >
               <Film size={15} />
-              <span>Video AI</span>
+              <span>Mapa y Video AI</span>
             </button>
           </div>
         </nav>
@@ -836,18 +836,47 @@ export function PlanoMagicoApp() {
             <VideoAIStudio
               project={project}
               aiSettings={settings}
-              onApplyReconstructedPlan={(rec, replaceCurrent) => {
+              onApplyUnifiedMap={(res, mode) => {
                 updateProject((prev) => {
-                  if (replaceCurrent) {
+                  if (mode === "materials_only") {
+                    const updatedRooms = prev.rooms.map((room, idx) => {
+                      const match =
+                        res.rooms.find(
+                          (mr) =>
+                            mr.name.toLowerCase().includes(room.name.toLowerCase().split(" ")[0]) ||
+                            room.name.toLowerCase().includes(mr.name.toLowerCase().split(" ")[0])
+                        ) || res.rooms[idx % res.rooms.length];
+                      if (!match) return room;
+                      return {
+                        ...room,
+                        floorMaterial: match.floorMaterial,
+                        floorTint: match.floorTint,
+                        wallColor: match.wallColor,
+                        wallFinish: match.wallFinish,
+                        ceilingColor: match.ceilingColor,
+                        ceilingFinish: match.ceilingFinish,
+                        trimColor: match.trimColor,
+                        trimMaterial: match.trimMaterial,
+                        accentColor: match.accentColor,
+                        materialAnalysis: match.materialAnalysis,
+                      };
+                    });
                     return {
                       ...prev,
-                      name: "Plano Reconstruido desde Video",
-                      rooms: rec.rooms,
+                      rooms: updatedRooms,
+                      photos: [...res.photos, ...prev.photos],
+                    };
+                  }
+                  if (mode === "replace") {
+                    return {
+                      ...prev,
+                      name: "Mapa desde Fotos y Video",
+                      rooms: res.rooms,
                       walls: [],
-                      openings: rec.openings,
-                      furniture: rec.furniture,
+                      openings: res.openings,
+                      furniture: res.furniture,
                       measurements: [],
-                      photos: [...rec.photos, ...prev.photos],
+                      photos: [...res.photos, ...prev.photos],
                     };
                   }
                   const offsetY =
@@ -858,22 +887,24 @@ export function PlanoMagicoApp() {
                     ...prev,
                     rooms: [
                       ...prev.rooms,
-                      ...rec.rooms.map((r) => ({ ...r, y: Number((r.y + offsetY).toFixed(2)) })),
+                      ...res.rooms.map((r) => ({ ...r, y: Number((r.y + offsetY).toFixed(2)) })),
                     ],
                     openings: [
                       ...prev.openings,
-                      ...rec.openings.map((o) => ({ ...o, y: Number((o.y + offsetY).toFixed(2)) })),
+                      ...res.openings.map((o) => ({ ...o, y: Number((o.y + offsetY).toFixed(2)) })),
                     ],
                     furniture: [
                       ...prev.furniture,
-                      ...rec.furniture.map((f) => ({ ...f, y: Number((f.y + offsetY).toFixed(2)) })),
+                      ...res.furniture.map((f) => ({ ...f, y: Number((f.y + offsetY).toFixed(2)) })),
                     ],
-                    photos: [...rec.photos, ...prev.photos],
+                    photos: [...res.photos, ...prev.photos],
                   };
                 });
-                setActiveTab("plan2d");
+                setActiveTab(mode === "materials_only" ? "view3d" : "plan2d");
                 showToast(
-                  `Plano desde video cargado (${rec.rooms.length} espacios editables en CAD 2D y Motor 3D).`
+                  mode === "materials_only"
+                    ? "Acabados reales aplicados a cada espacio del plano (míralos en el Motor 3D)."
+                    : `Mapa y acabados cargados (${res.rooms.length} espacios listos en 2D y 3D).`
                 );
               }}
               onOpenVoiceAI={openVoiceAI}

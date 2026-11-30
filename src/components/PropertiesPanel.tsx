@@ -1,10 +1,35 @@
 "use client";
 
-import React from "react";
-import { FloorMaterial, FloorPlanProject, SelectionTarget } from "@/types/plan";
+import React, { useRef, useState } from "react";
+import {
+  CeilingFinish,
+  FloorMaterial,
+  FloorPlanProject,
+  SelectionTarget,
+  TrimMaterial,
+  WallFinish,
+} from "@/types/plan";
 import { computeProjectMetrics, distanceMeters, formatArea, formatLength } from "@/lib/units";
 import { FLOOR_MATERIALS, OPENING_LABELS, WALL_COLOR_PRESETS } from "@/lib/templates";
-import { Eye, EyeOff, Lock, RotateCw, Ruler, Trash2, Unlock } from "lucide-react";
+import {
+  analyzeImageMaterials,
+  applyMaterialAnalysisToRoom,
+  CEILING_FINISHES,
+  computeMaterialQuantities,
+  TRIM_MATERIALS,
+  WALL_FINISHES,
+} from "@/lib/materialAnalyzer";
+import {
+  Eye,
+  EyeOff,
+  Lock,
+  Palette,
+  RotateCw,
+  Ruler,
+  Sparkles,
+  Trash2,
+  Unlock,
+} from "lucide-react";
 
 interface PropertiesPanelProps {
   project: FloorPlanProject;
@@ -22,6 +47,9 @@ export function PropertiesPanel({
   onStartCalibrate,
 }: PropertiesPanelProps) {
   const metrics = computeProjectMetrics(project);
+  const quantities = computeMaterialQuantities(project);
+  const [analyzingRoom, setAnalyzingRoom] = useState(false);
+  const finishPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedRoom =
     selection?.kind === "room" ? project.rooms.find((r) => r.id === selection.id) : null;
@@ -32,8 +60,39 @@ export function PropertiesPanel({
   const selectedFurniture =
     selection?.kind === "furniture" ? project.furniture.find((f) => f.id === selection.id) : null;
 
+  const analyzePhotoOntoSelectedRoom = async (imageUrl: string, title?: string) => {
+    if (!selectedRoom) return;
+    setAnalyzingRoom(true);
+    try {
+      const analysis = await analyzeImageMaterials(imageUrl, title);
+      onUpdateProject((prev) => ({
+        ...prev,
+        rooms: prev.rooms.map((r) =>
+          r.id === selectedRoom.id ? applyMaterialAnalysisToRoom(r, analysis) : r
+        ),
+      }));
+    } finally {
+      setAnalyzingRoom(false);
+    }
+  };
+
   return (
     <div className="props-panel">
+      <input
+        ref={finishPhotoInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          const fr = new FileReader();
+          fr.onload = () => analyzePhotoOntoSelectedRoom(String(fr.result || ""), f.name);
+          fr.readAsDataURL(f);
+          e.target.value = "";
+        }}
+      />
+
       {/* Selected Room Inspector */}
       {selectedRoom && (
         <div className="prop-section">
@@ -167,6 +226,53 @@ export function PropertiesPanel({
             <span>Perímetro: {formatLength(2 * (selectedRoom.width + selectedRoom.height), project.unit)}</span>
           </div>
 
+          {/* 1-Click Extract Real Materials from Photo onto this room */}
+          <button
+            type="button"
+            className="btn btn-sm btn-soft"
+            disabled={analyzingRoom}
+            onClick={() => finishPhotoInputRef.current?.click()}
+          >
+            <Sparkles size={13} />
+            {analyzingRoom
+              ? "Analizando materiales..."
+              : "Extraer Acabados Reales desde una Foto"}
+          </button>
+
+          {selectedRoom.materialAnalysis && (
+            <div
+              style={{
+                padding: 8,
+                borderRadius: 8,
+                background: "var(--accent-sage-soft)",
+                fontSize: 11.5,
+                display: "flex",
+                flexDirection: "column",
+                gap: 5,
+              }}
+            >
+              <div style={{ fontWeight: 700, color: "var(--accent-sage)", display: "flex", alignItems: "center", gap: 5 }}>
+                <Palette size={12} />
+                Paleta Analizada ({Math.round(selectedRoom.materialAnalysis.confidence * 100)}%)
+              </div>
+              <div style={{ display: "flex", gap: 4 }}>
+                {selectedRoom.materialAnalysis.palette.map((hex, i) => (
+                  <span
+                    key={i}
+                    title={hex}
+                    style={{
+                      flex: 1,
+                      height: 12,
+                      borderRadius: 4,
+                      background: hex,
+                      border: "1px solid rgba(0,0,0,0.14)",
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="field">
             <label>Acabado de Piso</label>
             <div className="swatch-grid">
@@ -179,7 +285,9 @@ export function PropertiesPanel({
                     onUpdateProject((prev) => ({
                       ...prev,
                       rooms: prev.rooms.map((r) =>
-                        r.id === selectedRoom.id ? { ...r, floorMaterial: mat } : r
+                        r.id === selectedRoom.id
+                          ? { ...r, floorMaterial: mat, floorTint: FLOOR_MATERIALS[mat].fill }
+                          : r
                       ),
                     }))
                   }
@@ -191,6 +299,29 @@ export function PropertiesPanel({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="field">
+            <label>Acabado de Muros (2D y 3D PBR)</label>
+            <select
+              className="input"
+              value={selectedRoom.wallFinish || "yeso_liso"}
+              onChange={(e) => {
+                const wf = e.target.value as WallFinish;
+                onUpdateProject((prev) => ({
+                  ...prev,
+                  rooms: prev.rooms.map((r) =>
+                    r.id === selectedRoom.id ? { ...r, wallFinish: wf } : r
+                  ),
+                }));
+              }}
+            >
+              {(Object.keys(WALL_FINISHES) as WallFinish[]).map((k) => (
+                <option key={k} value={k}>
+                  {WALL_FINISHES[k].label}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="field">
@@ -216,6 +347,55 @@ export function PropertiesPanel({
                   </span>
                 </button>
               ))}
+            </div>
+          </div>
+
+          <div className="field-grid">
+            <div className="field">
+              <label>Plafón / Techo</label>
+              <select
+                className="input"
+                value={selectedRoom.ceilingFinish || "yeso_blanco"}
+                onChange={(e) => {
+                  const cf = e.target.value as CeilingFinish;
+                  onUpdateProject((prev) => ({
+                    ...prev,
+                    rooms: prev.rooms.map((r) =>
+                      r.id === selectedRoom.id ? { ...r, ceilingFinish: cf } : r
+                    ),
+                  }));
+                }}
+              >
+                {(Object.keys(CEILING_FINISHES) as CeilingFinish[]).map((k) => (
+                  <option key={k} value={k}>
+                    {CEILING_FINISHES[k].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>Carpintería / Marcos</label>
+              <select
+                className="input"
+                value={selectedRoom.trimMaterial || "madera_natural"}
+                onChange={(e) => {
+                  const tm = e.target.value as TrimMaterial;
+                  onUpdateProject((prev) => ({
+                    ...prev,
+                    rooms: prev.rooms.map((r) =>
+                      r.id === selectedRoom.id
+                        ? { ...r, trimMaterial: tm, trimColor: TRIM_MATERIALS[tm].defaultHex }
+                        : r
+                    ),
+                  }));
+                }}
+              >
+                {(Object.keys(TRIM_MATERIALS) as TrimMaterial[]).map((k) => (
+                  <option key={k} value={k}>
+                    {TRIM_MATERIALS[k].label}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         </div>
@@ -550,6 +730,44 @@ export function PropertiesPanel({
         </div>
       )}
 
+      {/* Cuadro de Acabados y Cuantificación de Materiales */}
+      {project.rooms.length > 0 && (
+        <div className="prop-section">
+          <div className="prop-title">
+            <span>Cuantificación de Acabados</span>
+            <span style={{ fontFamily: "var(--font-mono-stack)", color: "var(--accent-warm)" }}>
+              {quantities.totalWallM2.toFixed(1)} m² muros
+            </span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+            {quantities.byFloor.map((f, i) => (
+              <div
+                key={`fl_${i}`}
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+              >
+                <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span className="swatch-dot" style={{ background: f.tint, width: 12, height: 12 }} />
+                  Piso: {f.label}
+                </span>
+                <strong style={{ fontFamily: "var(--font-mono-stack)" }}>{f.areaM2.toFixed(1)} m²</strong>
+              </div>
+            ))}
+            {quantities.byWall.map((w, i) => (
+              <div
+                key={`wl_${i}`}
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+              >
+                <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span className="swatch-dot" style={{ background: w.color, width: 12, height: 12 }} />
+                  Muro: {w.label}
+                </span>
+                <strong style={{ fontFamily: "var(--font-mono-stack)" }}>{w.areaM2.toFixed(1)} m²</strong>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Project Area Breakdown Summary */}
       <div className="prop-section">
         <div className="prop-title">
@@ -581,11 +799,6 @@ export function PropertiesPanel({
               <div className="room-summary-meta">{formatArea(r.areaM2, project.unit)}</div>
             </div>
           ))}
-          {metrics.roomsBreakdown.length === 0 && (
-            <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
-              Usa la herramienta Cuarto o dicta por voz: &quot;Crea una sala de 5 por 4 metros&quot;.
-            </div>
-          )}
         </div>
       </div>
     </div>

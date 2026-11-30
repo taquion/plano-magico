@@ -1,0 +1,4 @@
+:HL["/plano-magico/_next/static/chunks/43dhnhjfkqwf9.css","style"]
+2:[["children",{"s":"__PAGE__","h":160}]]
+1:[["children",{"s":"/_not-found","h":96,"c":"$Q2"}]]
+0:{"b":"Hi8FI2jPj_5IsjwVj7foM","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

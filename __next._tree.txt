@@ -1,0 +1,5 @@
+:HL["/plano-magico/_next/static/chunks/43dhnhjfkqwf9.css","style"]
+:HL["/plano-magico/_next/static/media/0bfc5c1f7b4b3389-s.p.0-7sft5cv-_pn.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/plano-magico/_next/static/media/d8aeca813a9ab546-s.p.18rizl4rsrl42.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+1:[["children",{"s":"__PAGE__","h":160}]]
+0:{"b":"Hi8FI2jPj_5IsjwVj7foM","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

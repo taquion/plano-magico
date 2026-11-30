@@ -30,7 +30,8 @@ interface AICommandSidebarProps {
 }
 
 const QUICK_COMMANDS = [
-  "Video a plano",
+  "Calcula cargas y muros",
+  "Mapa con fotos y videos",
   "Video a render",
   "Agrega una recámara de 4 por 3.5 metros",
   "Cambia la sala a 5.5 por 4 metros",

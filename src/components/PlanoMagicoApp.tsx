@@ -37,6 +37,7 @@ import { GameEngine3D, GameEngine3DHandle } from "@/components/GameEngine3D";
 import { PhotoCameraStudio } from "@/components/PhotoCameraStudio";
 import { VisualAIStudio } from "@/components/VisualAIStudio";
 import { VideoAIStudio } from "@/components/VideoAIStudio";
+import { EngineeringStudio } from "@/components/EngineeringStudio";
 import { AICommandSidebar } from "@/components/AICommandSidebar";
 import { PropertiesPanel } from "@/components/PropertiesPanel";
 import { ExportModal, ProjectsModal, SettingsModal } from "@/components/StudioModals";
@@ -60,6 +61,7 @@ import {
   Ruler,
   Scaling,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -350,7 +352,9 @@ export function PlanoMagicoApp() {
                 : a.tab === "studio"
                 ? "✨ Estudio AI"
                 : a.tab === "video"
-                ? "🎥 Video AI"
+                ? "🎥 Mapa y Video AI"
+                : a.tab === "engineering"
+                ? "⚙️ Ingeniería y Cargas"
                 : a.tab === "photos"
                 ? "📷 Fotos"
                 : "📐 Plano 2D"
@@ -580,6 +584,14 @@ export function PlanoMagicoApp() {
             >
               <Film size={15} />
               <span>Mapa y Video AI</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-tab ${activeTab === "engineering" ? "active" : ""}`}
+              onClick={() => setActiveTab("engineering")}
+            >
+              <ShieldCheck size={15} />
+              <span>Ingeniería</span>
             </button>
           </div>
         </nav>
@@ -907,6 +919,14 @@ export function PlanoMagicoApp() {
                     : `Mapa y acabados cargados (${res.rooms.length} espacios listos en 2D y 3D).`
                 );
               }}
+              onOpenVoiceAI={openVoiceAI}
+              onToast={showToast}
+            />
+          )}
+
+          {activeTab === "engineering" && (
+            <EngineeringStudio
+              project={project}
               onOpenVoiceAI={openVoiceAI}
               onToast={showToast}
             />

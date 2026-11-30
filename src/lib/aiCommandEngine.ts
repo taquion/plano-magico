@@ -289,6 +289,19 @@ export function parseLocalSpanishCommand(
     };
   }
 
+  // 5b. Computational Engineering, Loads & Verification voice commands
+  if (
+    /ingenieria|muros de carga|bajada de cargas|cargas|comprobacion|calculo estructural|castillos|zapata|cuantificacion/.test(
+      norm
+    )
+  ) {
+    return {
+      reply:
+        "Abriendo Ingeniería Computacional: aquí puedes ver los muros de carga deduplicados, áreas tributarias a 45°, cargas lineales en kg/m (NTC-CDMX), castillos y cuantificación de obra negra.",
+      actions: [{ type: "set_workspace_tab", tab: "engineering" }],
+    };
+  }
+
   // 6. Render & Photo-to-Drawing
   if (/render|renderiza|fotorrealista/.test(norm)) {
     let style: RenderStyle = "moderno_calido";

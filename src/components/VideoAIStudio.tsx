@@ -27,8 +27,10 @@ import {
   WALL_FINISHES,
 } from "@/lib/materialAnalyzer";
 import { assetUrl } from "@/lib/assets";
+import { LiveGuidedScanner } from "@/components/LiveGuidedScanner";
 import {
   CheckCircle2,
+  Compass,
   Download,
   Film,
   Image as ImageIcon,
@@ -40,10 +42,8 @@ import {
   Play,
   Plus,
   Sparkles,
-  Square,
   Trash2,
   Upload,
-  Video,
   Wand2,
 } from "lucide-react";
 
@@ -108,13 +108,8 @@ export function VideoAIStudio({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
 
-  // Live camera video recording state
-  const [isRecordingLive, setIsRecordingLive] = useState(false);
-  const [recordSeconds, setRecordSeconds] = useState(0);
-  const liveVideoRef = useRef<HTMLVideoElement | null>(null);
-  const liveStreamRef = useRef<MediaStream | null>(null);
-  const liveRecorderRef = useRef<MediaRecorder | null>(null);
-  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Live guided 360° scanner state
+  const [liveScannerOpen, setLiveScannerOpen] = useState(false);
 
   // Map + Materials state
   const [refMeters, setRefMeters] = useState<string>("4.20");
@@ -132,15 +127,6 @@ export function VideoAIStudio({
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const sourceVideoRef = useRef<HTMLVideoElement | null>(null);
   const renderCanvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (liveStreamRef.current) {
-        liveStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
-    };
-  }, []);
 
   // Real-time Video -> Render canvas loop
   useEffect(() => {
@@ -266,50 +252,6 @@ export function VideoAIStudio({
     } catch {
       onToast("No se pudo generar el video demo en este navegador; sube un video o fotos.");
       setBusy(false);
-    }
-  };
-
-  const startLiveRecording = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
-      liveStreamRef.current = stream;
-      setIsRecordingLive(true);
-      setRecordSeconds(0);
-      setTimeout(() => {
-        if (liveVideoRef.current) {
-          liveVideoRef.current.srcObject = stream;
-          liveVideoRef.current.play().catch(() => {});
-        }
-      }, 60);
-
-      const chunks: Blob[] = [];
-      const rec = new MediaRecorder(stream);
-      rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
-      };
-      rec.onstop = () => {
-        const blob = new Blob(chunks, { type: "video/webm" });
-        const url = URL.createObjectURL(blob);
-        stream.getTracks().forEach((t) => t.stop());
-        liveStreamRef.current = null;
-        setIsRecordingLive(false);
-        if (recordTimerRef.current) clearInterval(recordTimerRef.current);
-        loadVideoSource(url, `Grabación en vivo`);
-      };
-      liveRecorderRef.current = rec;
-      rec.start();
-      recordTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
-    } catch {
-      onToast("No se pudo abrir la cámara. Usa 'Subir Fotos' o 'Subir Video'.");
-    }
-  };
-
-  const stopLiveRecording = () => {
-    if (liveRecorderRef.current && liveRecorderRef.current.state !== "inactive") {
-      liveRecorderRef.current.stop();
     }
   };
 
@@ -586,7 +528,6 @@ export function VideoAIStudio({
               ref={videoInputRef}
               type="file"
               accept="video/*"
-              capture="environment"
               style={{ display: "none" }}
               onChange={handleUploadVideo}
             />
@@ -594,36 +535,34 @@ export function VideoAIStudio({
               type="button"
               className="btn btn-primary"
               onClick={() => photoInputRef.current?.click()}
-              disabled={busy || isRecordingLive}
+              disabled={busy || liveScannerOpen}
             >
               <ImageIcon size={15} />
-              Agregar Fotos (varias)
+              Subir Fotos (varias)
             </button>
             <button
               type="button"
               className="btn btn-primary"
               onClick={() => videoInputRef.current?.click()}
-              disabled={busy || isRecordingLive}
+              disabled={busy || liveScannerOpen}
             >
               <Upload size={15} />
-              Agregar Video
+              Subir Video Grabado
             </button>
-            {isRecordingLive ? (
-              <button type="button" className="btn btn-warm" onClick={stopLiveRecording}>
-                <Square size={14} />
-                Detener ({recordSeconds}s)
-              </button>
-            ) : (
-              <button type="button" className="btn" onClick={startLiveRecording} disabled={busy}>
-                <Video size={15} />
-                Grabar Video en Vivo
-              </button>
-            )}
+            <button
+              type="button"
+              className={`btn ${liveScannerOpen ? "btn-warm" : ""}`}
+              onClick={() => setLiveScannerOpen((v) => !v)}
+              disabled={busy}
+            >
+              <Compass size={15} />
+              {liveScannerOpen ? "Cerrar Escáner 360°" : "Escáner Guiado 360° (En Vivo)"}
+            </button>
             <button
               type="button"
               className="btn btn-soft"
               onClick={handleLoadSampleMix}
-              disabled={busy || isRecordingLive}
+              disabled={busy || liveScannerOpen}
             >
               <Plus size={14} />
               Probar con Fotos Ejemplo
@@ -632,7 +571,7 @@ export function VideoAIStudio({
               type="button"
               className="btn btn-soft"
               onClick={handleLoadDemoVideo}
-              disabled={busy || isRecordingLive}
+              disabled={busy || liveScannerOpen}
             >
               <Film size={14} />
               Probar con Video Demo
@@ -646,16 +585,33 @@ export function VideoAIStudio({
           )}
         </div>
 
-        {/* Live Recording Preview */}
-        {isRecordingLive && (
-          <div className="panel-card">
-            <div className="annotator-canvas-box">
-              <video ref={liveVideoRef} playsInline muted autoPlay />
-            </div>
-            <div style={{ textAlign: "center", fontSize: 13, color: "var(--accent-warm-hover)", fontWeight: 600 }}>
-              Grabando recorrido ({recordSeconds}s)... Enfoca piso, muros y techo lentamente y luego presiona Detener.
-            </div>
-          </div>
+        {/* Live 360° AR-Guided Room Scanner (Missing Walls & Corners Visual Cues!) */}
+        {liveScannerOpen && (
+          <LiveGuidedScanner
+            onCancel={() => setLiveScannerOpen(false)}
+            onToast={onToast}
+            onCompleteScan={async ({ videoUrl: recUrl, videoLabel, capturedSectors }) => {
+              setLiveScannerOpen(false);
+              setVideoUrl(recUrl);
+              setVideoName(videoLabel);
+              if (capturedSectors.length > 0) {
+                await addPhotoSources(
+                  capturedSectors
+                    .filter((s) => Boolean(s.dataUrl))
+                    .map((s) => ({
+                      title: `${s.label} (${s.angleDeg}°)`,
+                      roomLabel: "Espacio Escaneado",
+                      dataUrl: s.dataUrl!,
+                    }))
+                );
+                onToast(
+                  `Escaneo 360° finalizado: ${capturedSectors.length}/8 paredes y esquinas capturadas y analizadas.`
+                );
+              } else {
+                await loadVideoSource(recUrl, videoLabel);
+              }
+            }}
+          />
         )}
 
         {/* ==================== MODE 1: FOTOS + VIDEO -> MAPA Y ACABADOS ==================== */}

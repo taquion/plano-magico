@@ -1,5 +1,4 @@
 import { FloorMaterial, FloorPlanProject, Opening, Room, WallFinish } from "@/types/plan";
-import { FLOOR_MATERIALS } from "@/lib/templates";
 import { WALL_FINISHES } from "@/lib/materialAnalyzer";
 
 export interface StructuralWallEdge {
